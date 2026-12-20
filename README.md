@@ -4,7 +4,7 @@ Group project for **Computer Vision** (BS Computer Science 4B), Group Specializa
 
 A 2WD delivery robot that uses a camera and a **YOLO11 nano** object detector to find its assigned destination marker, drive to it, stop, and light an LED to confirm the delivery.
 
-> The Midterm (SEE → RECOGNIZE) used a MobileNetV2 image classifier. It was replaced by YOLO11n for the Final, because the robot needs the **position** of each marker, not only its name. The Midterm results are kept at the end of this file.
+> The Midterm (SEE → RECOGNIZE) used a MobileNetV2 image classifier. It was replaced by YOLO11n for the Final, because the robot needs the **position** of each marker, not only its name. The Midterm work is in `src/webcam_demo.py` and `docs/Team_ButterBonnies_Midterm_Report_BSCS4B.pdf`.
 
 ## Team
 
@@ -18,13 +18,13 @@ A 2WD delivery robot that uses a camera and a **YOLO11 nano** object detector to
 ## How it works
 
 ```
-Camera → YOLO11n (box + class + confidence) → Robot brain (robot.py)
+Camera → YOLO11n via NCNN (box + class + confidence) → Robot brain (robot.py)
        → "left right led" over USB serial → Arduino Uno → L298N → 4 motors + arrival LED
 ```
 
-1. The camera frame goes to YOLO11n, which returns a box, a class (A to E) and a confidence for every marker it sees.
+1. The camera frame goes to YOLO11n (NCNN export, 384 px), which returns a box, a class (A to E) and a confidence for every marker it sees.
 2. `robot.py` looks only at the **assigned target** (for example B). Other markers are ignored.
-3. The marker's horizontal offset (-1 left to +1 right) and its width (share of the frame) decide the motion.
+3. The marker's horizontal offset (-1 left to +1 right) and its width (share of the frame) decide the motion. If the offset is too large, or the marker's outer edge gets close to the frame edge, the robot first turns in place until the marker is centered. Once centered, it drives **straight ahead** (there is no steering while driving).
 4. The Arduino drives the L298N motor driver and lights the LED when the robot arrives.
 
 ### Markers
@@ -43,17 +43,20 @@ Each marker is a printed shape on a white A4 sheet.
 
 | State | What the robot does |
 |---|---|
-| SEARCH | Target not seen: turns in short pulses (0.2 s), stands still (1.8 s) and looks, towards the side where it was last seen |
-| ALIGN | Target far off-center (`CENTERED` = 0.35): turns in place in pulses until it is roughly centered |
-| CENTER_WAIT | Pauses 2 s after aligning, then starts driving |
-| APPROACH | Drives forward and steers to keep the marker centered |
-| CHECKING | Marker width ≥ `STOP_WIDTH` (0.40 of the frame): counts consecutive frames |
+| SEARCH | Target not seen: turns in short pulses (`SEARCH_ON` = 0.2 s), stands still (`SEARCH_OFF` = 1.8 s) and looks, towards the side where it was last seen |
+| ALIGN | Target off-center (`abs(offset)` above `CENTER_OK` = 0.10 once aligning, or above `REALIGN_AT` = 0.25 while driving), or its outer edge is past `EDGE_LIMIT` = 0.92 of the frame: turns in place in pulses (0.2 s turn, 1.8 s stand still and check) until it is centered |
+| CENTER_WAIT | Pauses `CENTER_WAIT` = 2 s after aligning, then starts driving |
+| APPROACH | Drives straight ahead at `DRIVE` speed. It does not steer while driving; if the marker drifts past `REALIGN_AT` (or toward the frame edge) it stops and goes back to ALIGN |
+| CHECKING | Marker width ≥ `STOP_WIDTH` (0.40 of the frame): stops and counts consecutive frames |
 | ARRIVED | After `ARRIVE_FRAMES` (3) frames: stops and the LED turns on |
-| LOST | Target lost while closing in: stands still 2 s, then goes back to SEARCH |
+| LOST | Target lost while closing in (ALIGN, CENTER_WAIT, APPROACH or CHECKING): stands still `LOST_PAUSE` = 3 s, then goes back to SEARCH |
+
+The gap between `CENTER_OK` (0.10) and `REALIGN_AT` (0.25) is deliberate hysteresis: the robot turns until it is truly centered, but only stops to realign again if it drifts well off, so it does not chatter between the two.
 
 ## Model and dataset
 
 - **Model:** YOLO11n (Ultralytics 8.4.222), 181 layers, 2.59 M parameters, 6.5 GFLOPs. Weights: `marker_yolo.pt` (about 5.5 MB).
+- **Deployed model:** the robot runs an **NCNN export** of these weights (`src/robot_ncnn/marker_yolo_ncnn_model/`, exported with Ultralytics 8.4.245 at image size **384**). This is faster than PyTorch on the Raspberry Pi 4's CPU. The `.pt` file is kept next to it and can still be used (see Settings).
 - **Pretraining:** `yolo11n.pt`, trained on COCO. The 5-class head was trained from scratch on our markers.
 - **Training:** Google Colab, Tesla T4 GPU, 60 epochs (about 15 minutes), image size 512, batch 16, early-stopping patience 15.
 - **Augmentation:** rotation up to 10°, translate 0.1, scale 0.5, brightness (`hsv_v` 0.6), saturation (`hsv_s` 0.5), mosaic (default). **No horizontal or vertical flip**, because a mirrored marker could look like another class.
@@ -113,7 +116,7 @@ Detection metrics are used instead of accuracy because the model returns boxes: 
 | D | 190 | 1.000 | 0.989 | 0.980 | 0.902 |
 | E | 188 | 0.992 | 0.973 | 0.987 | 0.901 |
 
-- **Speed:** about 2 to 4 ms per image on the Colab T4 GPU (512 px). The laptop live viewer reaches about 7 fps on a CPU at 512 px. `robot.py` runs the model at 192 px to stay fast on the Raspberry Pi and prints `detect_ms` so it can be checked on the robot.
+- **Speed:** about 2 to 4 ms per image on the Colab T4 GPU (512 px). `robot.py` runs the NCNN model at 384 px on the Raspberry Pi and shows `detect_ms` (the YOLO time per frame) in the window so it can be checked on the robot.
 - Training curves and confusion matrices are in `results/`.
 
 ### Read the unseen numbers with care
@@ -127,7 +130,7 @@ Detection metrics are used instead of accuracy because the model returns boxes: 
 
 | Part | Notes |
 |---|---|
-| Raspberry Pi 4 (64-bit OS) | Runs the camera, YOLO11n and `robot.py` |
+| Raspberry Pi 4 (64-bit OS) | Runs the camera, YOLO11n (NCNN) and `robot.py` |
 | Camera | Any camera OpenCV opens as device 0 (USB webcam) |
 | Arduino Uno | Receives motor commands from the Pi over USB serial |
 | L298N motor driver + 2WD chassis with 2 DC motors | Left and right motor pairs wired in parallel |
@@ -151,13 +154,13 @@ Detection metrics are used instead of accuracy because the model returns boxes: 
 
 ### Serial protocol
 
-The Pi sends `left right led\n` at 115200 baud, for example `150 150 0\n`. `left` and `right` are motor speeds from -255 to 255, and `led` is 0 or 1. The Uno stops the motors if no command arrives for 500 ms, and brakes briefly when a motor is told to stop.
+The Pi sends `left right led\n` at 115200 baud, for example `140 140 0\n`. `left` and `right` are motor speeds from -255 to 255, and `led` is 0 or 1. A background thread in `robot.py` repeats the latest command every 30 ms, and sends `0 0` once a command's hold time is over (at most 1.5 s), so a stalled program cannot leave the wheels running. The Uno also stops the motors if no command arrives for 500 ms (the LED keeps its last state), and brakes briefly (`BRAKE_MS` = 80 ms) when a motor is told to stop. The old two-number form `left right\n` is still accepted by the sketch and leaves the LED unchanged.
 
 ## Setup
 
 ### 1. Upload the Arduino sketch
 
-Open `arduino/delivery_motor.ino` in the Arduino IDE, choose the Arduino Uno board and its port, and upload.
+Open `src/robot_ncnn/delivery_motor/delivery_motor.ino` in the Arduino IDE, choose the Arduino Uno board and its port, and upload.
 
 ### 2. Install the software on the Raspberry Pi
 
@@ -166,10 +169,10 @@ Use 64-bit Raspberry Pi OS. In a terminal:
 ```bash
 sudo apt update && sudo apt install -y python3-venv
 python3 -m venv venv && source venv/bin/activate
-pip install ultralytics opencv-python pyserial
+pip install ultralytics ncnn opencv-python pyserial
 ```
 
-The install downloads PyTorch and can take several minutes.
+The install downloads PyTorch (Ultralytics needs it even for the NCNN model) and can take several minutes. The `ncnn` package is what runs the exported model.
 
 ### 3. Allow serial access
 
@@ -180,9 +183,15 @@ ls /dev/ttyACM*                        # should list /dev/ttyACM0
 
 If the Uno has another name, change `PORT` at the top of `robot.py`.
 
-### 4. Put the files together
+### 4. Run from the right folder
 
-`robot.py` loads `marker_yolo.pt` from the folder you run it in, so keep both in the same folder.
+`robot.py` loads the model folder `marker_yolo_ncnn_model` from the folder you run it in, so run it from `src/robot_ncnn/`:
+
+```bash
+cd src/robot_ncnn
+```
+
+To use the PyTorch weights instead, set `MODEL = "marker_yolo.pt"` at the top of `robot.py` (a copy of the file is already in `src/robot_ncnn/`).
 
 ## Run the robot
 
@@ -191,66 +200,81 @@ python3 robot.py B               # deliver to marker B (window opens, robot wait
 python3 robot.py B --headless    # no window, starts driving immediately
 ```
 
+If no target is given, the default is A.
+
 | Key (window mode) | Action |
 |---|---|
 | space | Go / stop (the robot starts **paused**) |
-| a to e | Choose the target marker |
+| a to e | Choose the target marker (this also restarts the search) |
 | q | Quit |
 
-When the robot arrives, the LED turns on and stays on. In `--headless` mode the program waits 5 s (`LED_HOLD_S`) before it exits, because the Uno resets when the serial port closes and that turns the LED off.
+The window shows the target, the current state, the YOLO time in ms and the motor values. When the robot arrives, the LED turns on and stays on. In `--headless` mode the program waits 5 s (`LED_HOLD_S`) before it exits, because the Uno resets when the serial port closes and that turns the LED off.
 
 **First test:** put the robot on a stand with the wheels off the ground, press space, and check that the wheels react as the marker moves left and right. Then try the floor at low speed.
+
+**Terminal log (off by default).** `robot.py` has a `Monitor` class that prints `time_s, target, state, camera, detect_ms, loop_ms, offset, width, left, right` twice a second and on every state change. It is commented out in `main()`: uncomment `monitor = Monitor()` and the `monitor.record(...)` line to turn it on.
 
 ### Settings to tune (top of `robot.py`)
 
 | Setting | Default | Meaning |
 |---|---|---|
+| `PORT`, `BAUD` | `/dev/ttyACM0`, 115200 | Serial port of the Uno |
+| `MODEL` | `marker_yolo_ncnn_model` | NCNN model folder, or `marker_yolo.pt` for the PyTorch model |
 | `CONF` | 0.50 | Minimum detection confidence |
-| `IMGSZ` | 192 | YOLO input size (higher is more accurate but slower) |
-| `DRIVE`, `TURN`, `SEARCH`, `ALIGN` | 150, 120, 100, 100 | Motor speeds (0 to 255). Raise `SEARCH` or `ALIGN` if the wheels stall |
+| `IMGSZ` | 384 | YOLO input size. **Only applies to a `.pt` model.** The NCNN model ignores it and uses the size it was exported at (384, see `metadata.yaml`) |
+| `DRIVE` | 140 | Forward speed (PWM, 0 to 255) |
+| `SEARCH` | 130 | Turning speed while searching. Raise it if the wheels stall |
+| `ALIGN` | 130 | Turning speed while aligning. Raise it if the wheels stall |
 | `STOP_WIDTH` | 0.40 | Marker width (share of the frame) at which the robot stops |
-| `CENTERED` | 0.35 | Offset above which the robot turns before driving |
 | `ARRIVE_FRAMES` | 3 | Frames in a row that confirm the arrival |
+| `CENTER_OK` | 0.10 | `abs(offset)` at or below this counts as centered: aligning stops and the robot drives straight |
+| `REALIGN_AT` | 0.25 | While driving, `abs(offset)` above this makes the robot stop and align again |
+| `EDGE_LIMIT` | 0.92 | Also align if the marker's outer edge gets this close to the frame edge (it is about to be lost) |
+| `ALIGN_ON`, `ALIGN_OFF` | 0.20 s, 1.80 s | Align turn pulse, then stand still and check |
+| `CENTER_WAIT` | 2.0 s | Pause after aligning before driving forward |
 | `SEARCH_ON`, `SEARCH_OFF` | 0.20 s, 1.80 s | Search pulse and look time |
-
-## Live viewer on a laptop (no robot needed)
-
-```bash
-pip install ultralytics opencv-python
-python live_detect.py            # all markers
-python live_detect.py B          # highlight target B
-```
-
-It draws a colored box with the class and confidence for every marker, shows `Searching...` in the top-left when nothing is detected, and shows the model's precision, recall, mAP50 and mAP50-95 in a panel at the top-right. Keys: `q` quit, `s` screenshot, `m` switch the panel between the unseen and test numbers. To use a phone as the camera, set `SOURCE` to the stream address of the IP Webcam app.
+| `LOST_PAUSE` | 3.0 s | Stand still this long after losing the target while closing in, before searching |
+| `LED_HOLD_S` | 5 s | `--headless` only: keep the program (and the LED) alive this long after arriving |
+| `TOWARD` | -1 | Motor sign that turns the robot **towards** the marker. Search and alignment both use it. If the robot turns the wrong way after a wiring change, flip only this value |
 
 ## Retrain the model
 
 1. Record one video per marker (`marker_A.mp4` to `marker_E.mp4`) plus a `marker_none.mp4` for each place and lighting condition.
-2. Extract frames: `python extract_frames.py S1 videos_S1 30` (session name, folder, step). Sessions starting with `U` go to `unseen/`.
-3. Pick seed images: `python pick_seed.py 7`, then box them in makesense.ai with the labels A, B, C, D, E in that order and export in YOLO format to `seed/labels`.
-4. Zip `sessions`, `unseen` and `seed` as `markers_data.zip`, upload it to Google Drive, and run `notebooks/YOLO_Delivery_Marker.ipynb` in Colab with a T4 GPU.
-5. Copy the new `marker_yolo.pt` next to `robot.py`.
+2. Extract frames from each video (one frame every 30 frames worked for us). Name them `S1_B_00240.jpg` style, because the class is read from the file name. Sessions starting with `U` are kept as unseen test data.
+3. Pick 7 seed images per class per training session, then box them in makesense.ai with the labels A, B, C, D, E in that order and export in YOLO format to `seed/labels`.
+4. Zip `sessions`, `unseen` and `seed` as `markers_data.zip`, upload it to Google Drive, and run `notebook/YOLO_Delivery_Marker.ipynb` in Colab with a T4 GPU.
+5. Export the new weights to NCNN at the size the robot should use, for example `yolo export model=marker_yolo.pt format=ncnn imgsz=384`.
+6. Copy the new `marker_yolo_ncnn_model/` folder next to `robot.py` (and the new `marker_yolo.pt` if you want the PyTorch option).
 
 ## Repository structure
 
 ```
-Computer-Vision-DeliveryRobot/
+Computer-Vision-TeamLuzonButterbonniesCompany-DeliveryRobot/
 ├── README.md
-├── robot.py                    # robot brain (Raspberry Pi 4)
-├── live_detect.py              # live viewer with boxes and metrics (laptop)
-├── marker_yolo.pt              # trained YOLO11n weights
-├── arduino/
-│   └── delivery_motor.ino      # motor + LED controller (Arduino Uno)
-├── tools/
-│   ├── extract_frames.py
-│   └── pick_seed.py
-├── notebooks/
-│   ├── YOLO_Delivery_Marker.ipynb      # YOLO training and evaluation
-│   └── marker_training.ipynb           # Midterm MobileNetV2
-├── results/                    # training curves, confusion matrices, sample predictions
-├── midterm/                    # MobileNetV2 baseline (webcam_demo.py, model, class names)
+├── src/
+│   ├── robot_ncnn/                         # run the robot from this folder
+│   │   ├── robot.py                        # robot brain (Raspberry Pi 4)
+│   │   ├── marker_yolo.pt                  # YOLO11n weights (PyTorch option)
+│   │   ├── marker_yolo_ncnn_model/         # NCNN export used by default (384 px)
+│   │   │   ├── model.ncnn.param
+│   │   │   ├── model.ncnn.bin
+│   │   │   ├── metadata.yaml
+│   │   │   └── model_ncnn.py               # auto-generated NCNN test script
+│   │   └── delivery_motor/
+│   │       └── delivery_motor.ino          # motor + LED controller (Arduino Uno)
+│   └── webcam_demo.py                      # Midterm MobileNetV2 webcam demo (not used by the robot)
+├── model/
+│   └── marker_yolo.pt                      # trained YOLO11n weights
+├── notebook/
+│   └── YOLO_Delivery_Marker.ipynb          # YOLO training and evaluation (Colab)
+├── dataset/
+│   └── READ_ME.txt                         # dataset download link
+├── results/                                # training curves, confusion matrix, sample predictions
+├── demo/
+│   └── README.txt                          # demo video link
 └── docs/
-    └── Team_ButterBonnies_Midterm_Report_BSCS4B.pdf
+    ├── Team_ButterBonnies_Midterm_Report_BSCS4B.pdf
+    └── Team_ButterBonnies_Finals_Report_BSCS-4B.pdf
 ```
 
 ## Limitations
