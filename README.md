@@ -292,4 +292,4 @@ Computer-Vision-TeamLuzonButterbonniesCompany-DeliveryRobot/
 - Sandler, M., Howard, A., Zhu, M., Zhmoginov, A., & Chen, L.-C. (2018). MobileNetV2: Inverted residuals and linear bottlenecks. *CVPR*. https://doi.org/10.1109/CVPR.2018.00474
 - Deng, J., et al. (2009). ImageNet: A large-scale hierarchical image database. *CVPR*. https://doi.org/10.1109/CVPR.2009.5206848
 
-Ultralytics YOLO11 is released under the AGPL-3.0 license.
+Ultralytics YOLOv11 is released under the AGPL-3.0 license.
